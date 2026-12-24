@@ -54,7 +54,7 @@ options by command:
           --ctl                 include control (gating) arcs
   fanin / fanout / path:
           --depth N             max hops, 0 = unbounded
-          --comb                stop at flops and latches
+          --comb                stop at flops/latches (path: never enter one)
           --through-latch       with --comb, cross latches
           --no-ctl              drop control arcs
           --follow-ctl          follow control arcs transitively
@@ -328,7 +328,8 @@ def _human(name: str, data: dict, summary: dict) -> str:
                 lines.append(field("code", e["statement"]))
         lines.append("")
     elif name == "path":
-        lines.append(f"{c.bold('path')} {c.cyan(data['from'])} {c.dim('→')} {c.cyan(data['to'])}")
+        mode = c.dim("  (combinational)") if data.get("comb") else ""
+        lines.append(f"{c.bold('path')} {c.cyan(data['from'])} {c.dim('→')} {c.cyan(data['to'])}{mode}")
         if data["found"]:
             lines.append(c.green(f"found, {plur(data['length'], 'hop')}"))
             lines.append("")
@@ -346,9 +347,20 @@ def _human(name: str, data: dict, summary: dict) -> str:
                     lines.append(f"    {c.dim('│')} {c.yellow('precision widened')}")
                 lines.append(f"  {c.cyan(e['target'] + winbits(e.get('target_window')))}")
         else:
-            if data.get("reason") == "bit_precision_lost":
+            reason = data.get("reason")
+            seq_hops = (plur(data["sequential_length"], "hop")
+                        if data.get("sequential_length") is not None else None)
+            if reason == "bit_precision_lost":
                 lines.append(c.yellow("No exact bit path found."))
                 lines.append(c.dim("Source net was reached, but bit correspondence was lost along the path."))
+            elif reason == "target_is_register":
+                lines.append(c.yellow(f"no combinational path: target is a register ({seq_hops} without --comb)"))
+            elif reason == "target_is_latch":
+                lines.append(c.yellow(f"no combinational path: target is a latch ({seq_hops} with --through-latch)"))
+            elif reason == "crosses_register":
+                lines.append(c.yellow(f"no combinational path: crosses register {data['blocked_by']} ({seq_hops} without --comb)"))
+            elif reason == "crosses_latch":
+                lines.append(c.yellow(f"no combinational path: crosses latch {data['blocked_by']} ({seq_hops} with --through-latch)"))
             else:
                 lines.append(c.yellow("no path found"))
         lines.append("")

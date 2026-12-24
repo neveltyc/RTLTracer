@@ -64,7 +64,7 @@ rtltracer path design.db top.a[3] top.y    # 从 a 的 bit 3 找路
 
 ```bash
 rtltracer fanin design.db top.q --depth 6      # 走多少层（0 = 不限制）
-rtltracer fanin design.db top.q --comb         # 只看到寄存器/锁存器为止
+rtltracer fanin design.db top.q --comb         # 只看到寄存器/锁存器为止（path 下不进入状态元件）
 rtltracer fanin design.db top.q --through-latch # --comb 时允许穿过锁存器
 rtltracer trace design.db top.q --ctl          # 把条件信号也算作读取
 rtltracer fanin design.db top.q --no-ctl       # 忽略条件信号

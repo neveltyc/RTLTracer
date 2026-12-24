@@ -567,6 +567,84 @@ def test_path_comb_target_bit_matches_forward():
     bit = j("path", DB, "top.a", "top.q[0]", "--comb")["data"]
     assert whole["found"] is False
     assert bit["found"] is False
+    assert whole["reason"] == bit["reason"] == "crosses_register"
+    assert whole["blocked_by"] == bit["blocked_by"] == "top.u_sub.dout"
+    assert whole["sequential_length"] == bit["sequential_length"] == 4
+
+
+def test_path_comb_target_is_register():
+    for target in ("top.u_sub.dout", "top.u_sub.dout[0]"):
+        r = j("path", DB, "top.a", target, "--comb")
+        d = r["data"]
+        assert d["found"] is False and d["comb"] is True
+        assert d["reason"] == "target_is_register"
+        assert d["blocked_by"] == "top.u_sub.dout"
+        assert d["sequential_length"] == 3
+        assert r["summary"]["reason"] == "target_is_register"
+        assert r["summary"]["sequential_length"] == 3
+    code, out, _ = run("path", DB, "top.a", "top.u_sub.dout", "--comb")
+    assert code == 0
+    assert "(combinational)" in out
+    assert "target is a register (3 hops without --comb)" in out
+
+
+def test_path_comb_target_is_latch():
+    d = j("path", DB, "top.a", "top.u_sub.latched", "--comb")["data"]
+    assert d["found"] is False
+    assert d["reason"] == "target_is_latch"
+    assert d["blocked_by"] == "top.u_sub.latched"
+    assert d["sequential_length"] == 3
+    code, out, _ = run("path", DB, "top.a", "top.u_sub.latched", "--comb")
+    assert code == 0 and "target is a latch (3 hops with --through-latch)" in out
+    thru = j("path", DB, "top.a", "top.u_sub.latched", "--comb", "--through-latch")["data"]
+    assert thru["found"] is True and thru["length"] == 3
+
+
+def test_path_comb_crosses_register_and_latch():
+    code, out, _ = run("path", DB, "top.a", "top.q", "--comb")
+    assert code == 0 and "crosses register top.u_sub.dout (4 hops without --comb)" in out
+    ql = j("path", DB, "top.a", "top.ql", "--comb")["data"]
+    assert ql["found"] is False and ql["reason"] == "crosses_latch"
+    assert ql["blocked_by"] == "top.u_sub.latched" and ql["sequential_length"] == 4
+    code, out, _ = run("path", DB, "top.a", "top.ql", "--comb")
+    assert code == 0 and "crosses latch top.u_sub.latched (4 hops with --through-latch)" in out
+
+
+def test_path_comb_truly_unreachable_has_no_reason():
+    for src, dst in (("top.q", "top.a"), ("top.q", "top.u_sub.dout")):
+        d = j("path", DB, src, dst, "--comb")["data"]
+        assert d["found"] is False and d["reason"] is None
+        assert "blocked_by" not in d and "sequential_length" not in d
+        code, out, _ = run("path", DB, src, dst, "--comb")
+        assert code == 0 and "no path found" in out
+
+
+def test_path_comb_diagnosis_respects_depth():
+    too_short = j("path", DB, "top.a", "top.u_sub.dout", "--comb", "--depth", "2")["data"]
+    assert too_short["found"] is False and too_short["reason"] is None
+    exact = j("path", DB, "top.a", "top.u_sub.dout", "--comb", "--depth", "3")["data"]
+    assert exact["found"] is False and exact["reason"] == "target_is_register"
+    assert exact["sequential_length"] == 3
+
+
+def test_path_comb_latch_target_behind_clocked_reports_register():
+    from rtltracer.cone import Facts, _classify_state_block, _path_search
+    con = sqlite3.connect(BITS)
+    con.row_factory = sqlite3.Row
+    cur = con.cursor()
+    # bits.a (1) -> bits.mid (4, clocked) -> bits.y (3, latch)
+    mid_id = cur.execute("SELECT net_id FROM v_net WHERE net_name = 'mid'").fetchone()[0]
+    a_id = cur.execute("SELECT net_id FROM v_net WHERE net_name = 'a'").fetchone()[0]
+    y_id = cur.execute("SELECT net_id FROM v_net WHERE net_name = 'y'").fetchone()[0]
+    facts = Facts(clocked={mid_id}, latch={y_id}, dead=set(),
+                  call_parent={}, body_local=set())
+    stop = {mid_id, y_id}
+    trail, _, blocked = _path_search(cur, facts, a_id, y_id, None, None,
+                                     "forward", 0, stop, 0, check_state_block=True)
+    assert trail is None and blocked is not None
+    reason, blocker, length = _classify_state_block(cur, facts, stop, y_id, blocked, False)
+    assert reason == "crosses_register" and blocker == "bits.mid" and length == 2
+    con.close()
 
 
 def test_path_reverse_widened_flag():

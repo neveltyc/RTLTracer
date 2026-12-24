@@ -117,7 +117,7 @@ index, not changed content — a file whose bytes changed will not match.
 | `--load` | trace | readers instead of drivers |
 | `--ctl` | trace | count control (if/case) signals as reads too |
 | `--depth N` | tree, fanin, fanout, path | hop limit; `0` = unbounded (defaults: tree 3, fanin/fanout 4, path 0) |
-| `--comb` | fanin/fanout/path | stop at the first register/latch |
+| `--comb` | fanin/fanout/path | stop at the first register/latch (`path`: never enter one) |
 | `--through-latch` | fanin/fanout/path | with `--comb`, still cross latches |
 | `--no-ctl` | fanin/fanout/path | ignore control signals |
 | `--follow-ctl` | fanin/fanout/path | keep walking through control signals |
@@ -138,7 +138,7 @@ index, not changed content — a file whose bytes changed will not match.
 | `trace` | `rtltracer --json trace <DB> SIGNAL [--load] [--ctl]` | `signal`, `direction`, `status`, `width`, `hops[].kind`/`.location`/`.timing`/`.gates`/`.signals[]` (the upstream/downstream nets) |
 | `fanin` | `rtltracer --json fanin <DB> SIGNAL [--depth N]` | `start`, `nodes[]`, `edges[].source`/`.target`/`.kind`/`.depth`/`.control`/`.file`/`.line`/`.statement`; summary `control_edges`/`stopped_at_state` |
 | `fanout` | `rtltracer --json fanout <DB> SIGNAL [--depth N]` | same shape as `fanin` |
-| `path` | `rtltracer --json path <DB> FROM TO` | `found` (bool), `length`, `reason` (`bit_precision_lost` when a bit path was lost), `nodes[]`, `edges[]` |
+| `path` | `rtltracer --json path <DB> FROM TO` | `found` (bool), `length`, `comb`, `reason` (`bit_precision_lost`, `target_is_register`, `target_is_latch`, `crosses_register`, `crosses_latch`), `blocked_by`, `sequential_length`, `nodes[]`, `edges[]` |
 | `rebind` | `rtltracer --json rebind <DB> --src-root DIR [--src-root DIR ...]` | `files[].basename`/`.rebound`/`.old_path`/`.new_path`; summary `matched`/`rebound`/`unmatched`/`resolved` |
 
 Source-availability signal: trace/fanin/fanout/path emit a `diagnostics` warning
@@ -210,6 +210,11 @@ recorded digest; results are still produced but non-current source shows
   `SCOPE`/pattern or a smaller `--depth`.
 - **Bit-select refusal.** A struct field or packed-array element with no single
   declared range needs `@[hi:lo]` (flattened offset), not `[hi:lo]`.
+- **`path --comb` never enters a register or latch.** When `found: false` carries
+  `reason` in `target_is_register` / `target_is_latch` / `crosses_register` /
+  `crosses_latch`, a dependency DOES exist (`sequential_length` hops, blocked by
+  `blocked_by`) — drop `--comb` (or add `--through-latch` for latch reasons) to
+  retrieve it. Only `reason: null` means no path exists within `--depth`.
 - **Schema is pinned.** This build reads schema **v22** only; a mismatched `.db`
   errors outright. Re-export with a matching `rtl-designdb` — there is no forward
   compat to work around.
