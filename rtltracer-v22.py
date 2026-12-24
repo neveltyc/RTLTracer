@@ -753,7 +753,7 @@ def _arcs_batch(cursor, name: str, nets: list[int]) -> list[dict]:
 
 
 def _advance(facts: Facts, row: dict, ctx: int | None, ctl_left: int,
-             window, stop_nets: set[int]):
+             window):
     """Walk one edge row `near -> far`: returns (far_net, far_window,
     next_ctx, next_ctl, widened, unreachable) or None when the edge
     cannot be traversed."""
@@ -773,14 +773,13 @@ def _advance(facts: Facts, row: dict, ctx: int | None, ctl_left: int,
             return None
     unreachable = row["stmt_id"] in facts.dead
     far_net = row["far_net_id"]
-    ends_at_state = far_net in stop_nets
-    if unreachable or ends_at_state:
+    if unreachable:
         return (far_net, far_window, None, ctl_left,
-                far_window is None and not is_control, unreachable)
+                far_window is None and not is_control, True)
     nctx = _next_ctx(facts, row, ctx, far_net)
     nctl = ctl_left - 1 if is_control and ctl_left >= 0 else ctl_left
     return (far_net, far_window, nctx, nctl,
-            far_window is None and not is_control, unreachable)
+            far_window is None and not is_control, False)
 
 
 def _cone_bfs(cursor, facts: Facts, name: str, start: int,
@@ -805,7 +804,7 @@ def _cone_bfs(cursor, facts: Facts, name: str, start: int,
         next_frontier = []
         for net, ctx, ctl_left, window in frontier:
             for r in by_signal.get(net, []):
-                step = _advance(facts, r, ctx, ctl_left, window, stop_nets)
+                step = _advance(facts, r, ctx, ctl_left, window)
                 if step is None:
                     continue
                 far_net, far_window, nctx, nctl, widened, unreachable = step
@@ -916,76 +915,159 @@ def _goal_matches(net_id: int, window: tuple[int, int] | None,
     return max(window[0], goal_window[0]) <= min(window[1], goal_window[1])
 
 
-def _path_bfs(cursor, facts: Facts, start_id: int, goal_id: int,
-              start_window, goal_window, direction: str,
-              ctl_left: int, stop_nets: set[int], max_depth: int = 0):
+def _backtrace(parents: dict, end_key) -> list[tuple]:
+    trail = []
+    at = end_key
+    while at is not None:
+        entry = parents.get(at)
+        if entry is None:
+            trail.append((at[0], at[3], None))
+            break
+        parent_state, edge = entry
+        trail.append((at[0], at[3], edge))
+        at = parent_state
+    return trail[::-1]
+
+
+def _path_search(cursor, facts: Facts, start_id: int, goal_id: int,
+                 start_window, goal_window, direction: str,
+                 ctl_left: int, stop_nets: set[int], max_depth: int = 0,
+                 check_state_block: bool = False):
     """Shortest path via BFS, same pruning as the cone walk. `direction` is
     "forward" (fanout from the start net) or "reverse" (fanin from the start
-    net). Returns (trail, precision_lost) where trail is a list of
-    (net_id, window, edge) from start to goal, or None."""
+    net). Returns (trail, precision_lost, blocked_trail); when `trail` is None
+    and `check_state_block` is True, `blocked_trail` is the shortest path that
+    opens up once `stop_nets` are lifted, or None if unreachable."""
     if _goal_matches(start_id, start_window, goal_id, goal_window):
-        return [(start_id, start_window, None)], False
-    # Reverse search starts at the target.  If the target is a state element
-    # and --comb is active, prune it now so the semantics match the forward
-    # direction (which would never *enter* this state on the way to the goal).
-    if direction == "reverse" and start_id in stop_nets:
-        return None, False
+        return [(start_id, start_window, None)], False, None
+
+    # A combinational path never enters a stop-net (including the target).
+    # When the target itself is a stop-net, skip the doomed comb walk and run
+    # one unblocked BFS if diagnosis is requested.
+    target_is_stop = (goal_id in stop_nets if direction == "forward"
+                      else start_id in stop_nets)
+    if target_is_stop:
+        if not check_state_block:
+            return None, False, None
+        seq_trail, _, _ = _path_search(cursor, facts, start_id, goal_id,
+                                       start_window, goal_window, direction,
+                                       ctl_left, set(), max_depth, False)
+        return None, False, seq_trail
+
     bfs_name = "fanout_bfs" if direction == "forward" else "fanin_bfs"
     start = (start_id, None, ctl_left, start_window)
-    visited = {start}
+    dist: dict = {start: 0}
     parents: dict = {}
-    frontier = [start]
-    precision_lost = False
-    steps = 0
-    while frontier and (max_depth == 0 or steps < max_depth):
+    blocked: dict[int, list] = {}
+
+    def _expand(frontier: list, next_step: int, active_stop: set[int],
+                record_blocked: bool):
         nets = [n for n, _, _, _ in frontier]
         rows = _arcs_batch(cursor, bfs_name, nets)
         by_signal: dict[int, list[dict]] = {}
         for r in rows:
             by_signal.setdefault(r["near_net_id"], []).append(r)
         next_frontier = []
-        for net, ctx, ctl_left, window in frontier:
+        lost = False
+        for net, ctx, ctl, window in frontier:
             for r in by_signal.get(net, []):
-                step = _advance(facts, r, ctx, ctl_left, window, stop_nets)
+                step = _advance(facts, r, ctx, ctl, window)
                 if step is None:
                     continue
                 far_net, far_window, nctx, nctl, widened, unreachable = step
                 if unreachable:
                     continue          # a path never routes through dead code
                 key = (far_net, nctx, nctl, far_window)
-                if key in visited:
+                if dist.get(key, next_step + 1) <= next_step:
                     continue
-                visited.add(key)
+                dist[key] = next_step
                 row_copy = dict(r)
                 row_copy["_widened"] = widened
-                parents[key] = ((net, ctx, ctl_left, window), row_copy)
+                parents[key] = ((net, ctx, ctl, window), row_copy)
                 is_goal = far_net == goal_id
                 # Forward cannot enter a state (including a state target).
-                if direction == "forward" and far_net in stop_nets:
+                if direction == "forward" and far_net in active_stop:
+                    if record_blocked:
+                        blocked.setdefault(next_step, []).append(key)
                     continue
                 if _goal_matches(far_net, far_window, goal_id, goal_window):
-                    trail = []
-                    at = key
-                    while at is not None:
-                        entry = parents.get(at)
-                        if entry is None:
-                            trail.append((at[0], at[3], None))
-                            break
-                        parent_state, edge = entry
-                        trail.append((at[0], at[3], edge))
-                        at = parent_state
-                    return trail[::-1], False
+                    return _backtrace(parents, key), next_frontier, False
                 if goal_window is not None and is_goal and far_window is None:
-                    precision_lost = True
+                    lost = True
                     continue
                 # Reverse: source reached without exact match, or a state
                 # that is not the source goal, is the end of the walk.
-                if direction == "reverse" and (is_goal or far_net in stop_nets):
+                if direction == "reverse" and is_goal:
+                    continue
+                if direction == "reverse" and far_net in active_stop:
+                    if record_blocked:
+                        blocked.setdefault(next_step, []).append(key)
                     continue
                 next_frontier.append(key)
-        frontier = next_frontier
+        return None, next_frontier, lost
+
+    frontier = [start]
+    precision_lost = False
+    steps = 0
+    while frontier and (max_depth == 0 or steps < max_depth):
+        found_trail, frontier, lost = _expand(
+            frontier, steps + 1, stop_nets, check_state_block)
+        if found_trail is not None:
+            return found_trail, False, None
+        precision_lost = precision_lost or lost
         steps += 1
-    return None, precision_lost
+
+    if precision_lost or not check_state_block or not blocked:
+        return None, precision_lost, None
+
+    # Resume from the state elements that halted the combinational walk,
+    # reusing `dist` so already-optimal combinational nodes are not re-walked.
+    cur_step = min(blocked)
+    frontier = []
+    empty_stop: set[int] = set()
+    while (frontier or blocked) and (max_depth == 0 or cur_step < max_depth):
+        for key in blocked.pop(cur_step, ()):
+            if dist.get(key) == cur_step:
+                frontier.append(key)
+        if not frontier:
+            if not blocked:
+                break
+            cur_step = min(blocked)
+            continue
+        found_trail, frontier, _ = _expand(frontier, cur_step + 1, empty_stop, False)
+        if found_trail is not None:
+            return None, False, found_trail
+        cur_step += 1
+    return None, False, None
+
+
+def _path_bfs(cursor, facts: Facts, start_id: int, goal_id: int,
+              start_window, goal_window, direction: str,
+              ctl_left: int, stop_nets: set[int], max_depth: int = 0):
+    trail, precision_lost, _ = _path_search(
+        cursor, facts, start_id, goal_id, start_window, goal_window,
+        direction, ctl_left, stop_nets, max_depth, False)
+    return trail, precision_lost
+
+
+def _classify_state_block(cursor, facts: Facts, stop_nets: set[int],
+                          target_id: int, seq_trail: list[tuple],
+                          reverse: bool) -> tuple[str, str, int]:
+    """Classify why a --comb walk missed when an unblocked path exists."""
+    seq_nets = [n for n, _, _ in (seq_trail[::-1] if reverse else seq_trail)]
+    seq_len = len(seq_nets) - 1
+    entered = [n for n in seq_nets[1:] if n in stop_nets]
+    clocked_entered = [n for n in entered if n in facts.clocked]
+    if target_id in facts.clocked and target_id in stop_nets:
+        reason, blocker = "target_is_register", target_id
+    elif target_id in facts.latch and target_id in stop_nets and not clocked_entered:
+        reason, blocker = "target_is_latch", target_id
+    elif clocked_entered:
+        reason, blocker = "crosses_register", clocked_entered[0]
+    else:
+        reason, blocker = "crosses_latch", entered[0]
+    name = net_names(cursor, [blocker]).get(blocker, f"<net {blocker}>")
+    return reason, name, seq_len
 
 
 def cone_path(db: Db, from_sig: str, to_sig: str, max_depth: int = 0,
@@ -999,13 +1081,13 @@ def cone_path(db: Db, from_sig: str, to_sig: str, max_depth: int = 0,
     stop_nets = _stop_nets(facts, comb, through_latch)
     reverse = f.window is None and t.window is not None
     if reverse:
-        trail, precision_lost = _path_bfs(
+        trail, precision_lost, blocked_trail = _path_search(
             cur, facts, t.net_id, f.net_id, t.window, f.window, "reverse",
-            ctl_left, stop_nets, max_depth)
+            ctl_left, stop_nets, max_depth, check_state_block=comb)
     else:
-        trail, precision_lost = _path_bfs(
+        trail, precision_lost, blocked_trail = _path_search(
             cur, facts, f.net_id, t.net_id, f.window, t.window, "forward",
-            ctl_left, stop_nets, max_depth)
+            ctl_left, stop_nets, max_depth, check_state_block=comb)
     found = trail is not None
     if found and reverse:
         trail = trail[::-1]
@@ -1040,22 +1122,37 @@ def cone_path(db: Db, from_sig: str, to_sig: str, max_depth: int = 0,
                 "statement": src_reader.line(file_path, line)[0] if file_path and line else None,
             })
         diagnostics = source_diagnostics(src_reader)
-    reason = "bit_precision_lost" if precision_lost and not found else None
+    reason = None
+    blocked_by = None
+    seq_length = None
+    if not found:
+        if precision_lost:
+            reason = "bit_precision_lost"
+        elif blocked_trail is not None:
+            reason, blocked_by, seq_length = _classify_state_block(
+                cur, facts, stop_nets, t.net_id, blocked_trail, reverse)
     data = {
         "from": f.full_path,
         "to": t.full_path,
         "from_window": list(f.window) if f.window else None,
         "to_window": list(t.window) if t.window else None,
         "granularity": "bit" if (f.window is not None or t.window is not None) else "net",
+        "comb": comb,
+        "through_latch": through_latch,
         "found": found,
         "reason": reason,
         "length": len(trail) - 1 if found else 0,
         "nodes": nodes,
         "edges": edges,
     }
+    if blocked_by is not None:
+        data["blocked_by"] = blocked_by
+        data["sequential_length"] = seq_length
     summary = {"found": found, "length": len(trail) - 1 if found else 0}
     if reason:
         summary["reason"] = reason
+    if seq_length is not None:
+        summary["sequential_length"] = seq_length
     return {"data": data, "summary": summary, "diagnostics": diagnostics}
 
 # --- commands --------------------------------------------------
@@ -1467,7 +1564,7 @@ options by command:
           --ctl                 include control (gating) arcs
   fanin / fanout / path:
           --depth N             max hops, 0 = unbounded
-          --comb                stop at flops and latches
+          --comb                stop at flops/latches (path: never enter one)
           --through-latch       with --comb, cross latches
           --no-ctl              drop control arcs
           --follow-ctl          follow control arcs transitively
@@ -1741,7 +1838,8 @@ def _human(name: str, data: dict, summary: dict) -> str:
                 lines.append(field("code", e["statement"]))
         lines.append("")
     elif name == "path":
-        lines.append(f"{c.bold('path')} {c.cyan(data['from'])} {c.dim('→')} {c.cyan(data['to'])}")
+        mode = c.dim("  (combinational)") if data.get("comb") else ""
+        lines.append(f"{c.bold('path')} {c.cyan(data['from'])} {c.dim('→')} {c.cyan(data['to'])}{mode}")
         if data["found"]:
             lines.append(c.green(f"found, {plur(data['length'], 'hop')}"))
             lines.append("")
@@ -1759,9 +1857,20 @@ def _human(name: str, data: dict, summary: dict) -> str:
                     lines.append(f"    {c.dim('│')} {c.yellow('precision widened')}")
                 lines.append(f"  {c.cyan(e['target'] + winbits(e.get('target_window')))}")
         else:
-            if data.get("reason") == "bit_precision_lost":
+            reason = data.get("reason")
+            seq_hops = (plur(data["sequential_length"], "hop")
+                        if data.get("sequential_length") is not None else None)
+            if reason == "bit_precision_lost":
                 lines.append(c.yellow("No exact bit path found."))
                 lines.append(c.dim("Source net was reached, but bit correspondence was lost along the path."))
+            elif reason == "target_is_register":
+                lines.append(c.yellow(f"no combinational path: target is a register ({seq_hops} without --comb)"))
+            elif reason == "target_is_latch":
+                lines.append(c.yellow(f"no combinational path: target is a latch ({seq_hops} with --through-latch)"))
+            elif reason == "crosses_register":
+                lines.append(c.yellow(f"no combinational path: crosses register {data['blocked_by']} ({seq_hops} without --comb)"))
+            elif reason == "crosses_latch":
+                lines.append(c.yellow(f"no combinational path: crosses latch {data['blocked_by']} ({seq_hops} with --through-latch)"))
             else:
                 lines.append(c.yellow("no path found"))
         lines.append("")
