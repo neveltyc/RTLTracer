@@ -137,8 +137,10 @@ def find(db: Db, pattern: str, kind: str = "net", limit: int = 200) -> dict:
 
 def _provenance(row: dict, index: int, dep_kind: str | None) -> str:
     role = ":control" if dep_kind == "control" else ""
+    if row["kind"] in ("constant", "unevaluated") and row["dep_id"] is not None:
+        return f"d{row['dep_id']}"
     if row.get("stmt_id") is not None:
-        return f"s{row['stmt_id']}{role}"
+        return f"s{row['stmt_id']}:call{row['call_site_id']}{role}"
     if row.get("conn_id") is not None:
         return f"c{row['conn_id']}"
     if row.get("prim_id") is not None:
@@ -150,10 +152,11 @@ def _provenance(row: dict, index: int, dep_kind: str | None) -> str:
     return f"row{index}"
 
 
-def _gates(cur, stmt_id: int | None, source: Source) -> tuple[list[dict], bool]:
-    if stmt_id is None:
+def _gates(cur, stmt_id: int | None, call_site_id: int | None) -> tuple[list[dict], bool]:
+    if stmt_id is None and call_site_id is None:
         return [], False
-    rows = cur.execute(sql.load("trace_gates"), {"stmt_id": stmt_id}).fetchall()
+    rows = cur.execute(sql.load("trace_gates"),
+                       {"stmt_id": stmt_id, "call_site_id": call_site_id})
     gates = []
     unreachable = False
     for r in rows:
@@ -297,9 +300,9 @@ def trace(db: Db, signal: str, load: bool = False, ctl: bool = False, top: str =
         scope = sig.full_path
         if stmt_dict:
             scope = scope_path(stmt_dict["scope_node_id"]) or sig.full_path
-        gates, unreachable = _gates(cur, stmt_dict["stmt_id"] if stmt_dict else None, source)
+        gates, unreachable = _gates(cur, row["stmt_id"], row["call_site_id"])
         timing = _timing(cur, stmt_dict)
-        call_chain = _call_chain(cur, stmt_dict["call_site_id"] if stmt_dict else None)
+        call_chain = _call_chain(cur, row["call_site_id"])
         raw_kind = (stmt_dict or {}).get("construct") or (stmt_dict or {}).get("stmt_kind") or kind
         procedure = None
         if stmt_dict and stmt_dict["proc_id"] is not None:
@@ -346,6 +349,8 @@ def trace(db: Db, signal: str, load: bool = False, ctl: bool = False, top: str =
             "call_chain": call_chain,
             "_dep_kind": dk,
         }
+        if kind == "constant":
+            hop["const_value"] = row["const_value"]
         if bit_mode:
             hop["_far_windows"] = {}
             hop["_widened_far"] = set()

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from rtltracer.sql import sql
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 
 @dataclass

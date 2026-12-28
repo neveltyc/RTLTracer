@@ -1,4 +1,4 @@
-"""RTLTracer — signal trace, cone and path analysis over an RTLDebugDBKit v22 database.
+"""RTLTracer — signal trace, cone and path analysis over an RTLDebugDBKit v23 database.
 
 Usage:  rtltracer <command> <db> [args] [--json]
 
@@ -258,6 +258,8 @@ def _human(name: str, data: dict, summary: dict) -> str:
             text = h["statement"] or c.dim(f"<{h['raw_kind']}>")
             lines.append(f"  {c.bold(f'[{i}]')} {text}")
             lines.append(field("kind", h["kind"]))
+            if h.get("const_value") is not None:
+                lines.append(field("value", h["const_value"]))
             if h.get("file") and h.get("line"):
                 lines.append(field("location", c.dim(f"{h['file']}:{h['line']}")))
             if h["source"] not in ("current", "read"):
@@ -407,7 +409,7 @@ def main():
         prog=TOOL, formatter_class=argparse.RawDescriptionHelpFormatter,
         usage="%(prog)s [-h] [-V] COMMAND [ARGS]",
         description="Signal trace, driver and load analysis over an rtl-designdb "
-                    "design database (schema v22).",
+                    "design database (schema v23).",
         epilog=_HELP)
     p.add_argument("-V", "--version", action="version", version=f"{TOOL} {__version__}")
 

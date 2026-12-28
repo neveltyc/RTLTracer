@@ -7,7 +7,7 @@ follow them instead of stopping at them."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from rtltracer.sql import sql
 from rtltracer.bits import SKIP, propagate, uncovered
@@ -25,6 +25,7 @@ class Facts:
     dead: set[int] = None            # stmt_ids under a statically-dead branch
     call_parent: dict = None
     body_local: set[int] = None
+    dead_calls: set[int] = field(default_factory=set)
 
 
 def load_facts(cursor) -> Facts:
@@ -33,8 +34,9 @@ def load_facts(cursor) -> Facts:
     f.clocked = {r["net_id"] for r in state_rows if r["kind"] == "clocked"}
     f.latch = {r["net_id"] for r in state_rows if r["kind"] == "latch"}
     f.dead = {r["stmt_id"] for r in cursor.execute(sql.load("dead_stmts"))}
-    f.call_parent = {r["call_site_id"]: r["parent_call_site_id"]
-                     for r in cursor.execute(sql.load("call_parents"))}
+    calls = cursor.execute(sql.load("call_parents")).fetchall()
+    f.call_parent = {r["call_site_id"]: r["parent_call_site_id"] for r in calls}
+    f.dead_calls = {r["call_site_id"] for r in calls if r["unreachable"]}
     f.body_local = {r["net_id"] for r in cursor.execute(sql.load("body_local"))}
     return f
 
@@ -99,7 +101,7 @@ def _advance(facts: Facts, row: dict, ctx: int | None, ctl_left: int,
                                row["map_kind"])
         if far_window is SKIP:
             return None
-    unreachable = row["stmt_id"] in facts.dead
+    unreachable = row["stmt_id"] in facts.dead or row["call_site_id"] in facts.dead_calls
     far_net = row["far_net_id"]
     if unreachable:
         return (far_net, far_window, None, ctl_left,

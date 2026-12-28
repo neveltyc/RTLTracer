@@ -1,4 +1,4 @@
--- trace: the gating chain of one statement, outermost first.
+-- trace: the gating chain of a statement or a statement-less call binding.
 -- branch_ancestor makes this one indexed lookup; reads come from
 -- branch_ref per level.
 SELECT v.depth,
@@ -17,8 +17,10 @@ SELECT v.depth,
        (SELECT group_concat(n.net_name)
           FROM branch_ref r JOIN v_net n ON n.net_id = r.net_id
          WHERE r.branch_id = v.branch_id) AS reads
-FROM stmt s
-JOIN branch_ancestor a ON a.branch_id = s.branch_id
+FROM branch_ancestor a
 JOIN v_branch v        ON v.branch_id = a.ancestor_branch_id
-WHERE s.id = :stmt_id
+WHERE a.branch_id = COALESCE(
+    (SELECT branch_id FROM v_stmt WHERE stmt_id = :stmt_id),
+    (SELECT enclosing_branch_id FROM v_call_site WHERE call_site_id = :call_site_id)
+)
 ORDER BY v.depth;

@@ -1,6 +1,6 @@
 # RTLTracer
 
-查询 [RTLDebugDBKit](https://github.com/neveltyc/RTLDebugDBKit) 导出的设计数据库（schema v22），回答信号级问题：谁驱动它、谁读它、它依赖什么、从哪里到哪。
+查询 [RTLDebugDBKit](https://github.com/neveltyc/RTLDebugDBKit) 导出的设计数据库（schema v23），回答信号级问题：谁驱动它、谁读它、它依赖什么、从哪里到哪。
 
 ## 安装
 
@@ -10,15 +10,15 @@ pip install -e .
 
 需要 Python 3.11+，无第三方依赖。
 
-等价的单文件版本在 [`dist-bundle`](https://github.com/neveltyc/RTLTracer/tree/dist-bundle) 分支的 `rtltracer-v22.py`：
+等价的单文件版本在 [`dist-bundle`](https://github.com/neveltyc/RTLTracer/tree/dist-bundle) 分支的 `rtltracer-v23.py`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/neveltyc/RTLTracer/dist-bundle/rtltracer-v22.py -o rtltracer.py
+curl -fsSL https://raw.githubusercontent.com/neveltyc/RTLTracer/dist-bundle/rtltracer-v23.py -o rtltracer.py
 ```
 
 ## 用前须知
 
-先用 `rtl-designdb` 把 RTL 导成一个 SQLite 文件：
+先用 `rtl-designdb` 0.3.2 把 RTL 导成一个 SQLite 文件：
 
 ```bash
 rtl-designdb -f filelist.f --top top -o design.db
@@ -116,6 +116,7 @@ signal top.u_sub.dout  [8 bits]        # 目标信号和位宽
 
   [1] if (rst) dout <= 8'h0;           # 第 1 条驱动，先给出源码
       kind          constant           # 驱动种类
+      value         8'b00000000        # 导出器记录的常量值
       location      sample.sv:13        # 源码位置
       timing block  always_ff @(posedge clk)   # 所在时序块
       condition     if (then) [rst]     # 门控条件
@@ -127,6 +128,8 @@ signal top.u_sub.dout  [8 bits]        # 目标信号和位宽
       condition     if (else) [rst]
       from          top.u_sub.din       # 这条驱动的上游信号
 ```
+
+常量驱动的 JSON hop 包含 `const_value`，其值是导出器记录的带位宽二进制字面量，非整型常量为 `null`。`unevaluated` 表示导出器没有记录源信号，也没有确定常量值。
 
 `fanin` 顺着驱动一层层往回追，是多跳闭包。
 
@@ -155,7 +158,7 @@ fanin of top.q
 
 工具只反映导出的内容，不做仿真判断；哪些驱动实际生效、某个值对不对，需要结合波形自己判断。
 
-只对接当前 schema 版本（v22），不做前向兼容：库的版本对不上会直接报错，上游升级后用匹配的 `rtl-designdb` 重新导出即可。
+当前版本只读取 schema v23。其他版本的数据库需用导出 v23 的 `rtl-designdb` 从 RTL 重新生成。
 
 ## License
 

@@ -15,6 +15,8 @@ WITH state_kind(net_id, kind) AS (
     JOIN stmt s ON s.id = d.stmt_id
     JOIN proc p ON p.id = s.proc_id
     WHERE d.dep_kind = 'data'
+      -- Call bindings can use the assignment as their caller statement.
+      AND d.call_site_id IS s.call_site_id
       AND (p.proc_kind = 'always_latch'
            OR (s.assign_kind = 'nonblocking'
                AND (p.proc_kind = 'always_ff'

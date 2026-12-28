@@ -9,11 +9,14 @@ SELECT v.signal_net_id AS net_id,
        v.map_kind,
        v.driver_kind AS kind,
        d.dep_kind AS dep_kind,
+       CASE WHEN v.driver_kind = 'constant' THEN COALESCE(
+           (SELECT const_value FROM v_net_dep WHERE dep_id = v.dep_id),
+           (SELECT const_value FROM v_net_conn WHERE conn_id = v.conn_id)
+       ) END AS const_value,
        v.dep_id, v.conn_id, v.stmt_id, v.prim_id, v.term_id,
        v.call_site_id, v.file_path, v.src_path, v.src_line, v.src_col
 FROM v_driver v
--- v_driver carries the real driver_kind (not folded), but not dep_kind; the
--- base fact distinguishes a constant (driver_kind='constant') as dep_kind='data'.
+-- dep_kind describes the dependency even when driver_kind classifies its value.
 LEFT JOIN net_dep d ON d.id = v.dep_id
 WHERE v.signal_net_id = :net_id
   AND (:ctl = 1 OR v.driver_kind <> 'control')

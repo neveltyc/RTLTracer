@@ -36,10 +36,14 @@ jobs:
         run: python -m pytest tests/ -q
 
       - name: Verify bundle matches the package
+        shell: bash
         run: |
           python scripts/bundle.py
-          diff <(python -m rtltracer.cli info tests/fixtures/sample.db --json) \
-               <(python dist/rtltracer.py     info tests/fixtures/sample.db --json)
+          python -m rtltracer.cli info tests/fixtures/sample.db --json |
+            jq 'del(.summary._ms)' > "$RUNNER_TEMP/rtltracer-package.json"
+          python dist/rtltracer.py info tests/fixtures/sample.db --json |
+            jq 'del(.summary._ms)' > "$RUNNER_TEMP/rtltracer-bundle.json"
+          diff "$RUNNER_TEMP/rtltracer-package.json" "$RUNNER_TEMP/rtltracer-bundle.json"
 
       - name: Publish to dist-bundle
         run: |

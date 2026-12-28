@@ -57,7 +57,7 @@ pip install -e .            # from a clone
 Or the single-file bundle (no install):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/neveltyc/RTLTracer/dist-bundle/rtltracer-v22.py -o rtltracer.py
+curl -fsSL https://raw.githubusercontent.com/neveltyc/RTLTracer/dist-bundle/rtltracer-v23.py -o rtltracer.py
 python rtltracer.py --json info design.db
 ```
 
@@ -151,6 +151,9 @@ recorded digest; results are still produced but non-current source shows
 - `trace` `status`: `resolved`, `boundary_only` (driver/load is outside the
   traced hierarchy — the honest end of the line, not a failure), `no_driver_found`
   / `no_load_found`.
+- Constant driver hops carry `const_value`, the exported sized binary literal
+  or `null` for nonintegral constants. `kind: unevaluated` marks a driver with
+  neither a recorded source net nor a proven value.
 - Cone edges: `kind == "control"` is a gating (if/case) edge; `ends_at_state`
   marks a hop stopped at a register/latch; `boundary` marks a module-boundary
   connection.
@@ -215,6 +218,5 @@ recorded digest; results are still produced but non-current source shows
   `crosses_latch`, a dependency DOES exist (`sequential_length` hops, blocked by
   `blocked_by`) — drop `--comb` (or add `--through-latch` for latch reasons) to
   retrieve it. Only `reason: null` means no path exists within `--depth`.
-- **Schema is pinned.** This build reads schema **v22** only; a mismatched `.db`
-  errors outright. Re-export with a matching `rtl-designdb` — there is no forward
-  compat to work around.
+- **Schema is pinned.** This build reads schema **v23** only. Re-export
+  mismatched databases with `rtl-designdb` 0.3.2.

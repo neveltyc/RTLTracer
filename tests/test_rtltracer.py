@@ -22,6 +22,7 @@ BITS = str(REPO / "tests" / "fixtures" / "bits.db")   # nibble-split, for bit-le
 SAMEPAIR = str(REPO / "tests" / "fixtures" / "samepair.db")  # one net pair, two slice edges
 EXPRCONN = str(REPO / "tests" / "fixtures" / "exprconn.db")  # connection_expression tie
 DEADCODE = str(REPO / "tests" / "fixtures" / "deadcode.db")  # constant-false branch arm
+CALL_CONTEXT = str(REPO / "tests" / "fixtures" / "call_context.db")
 
 
 def run(*args: str) -> tuple[int, str, str]:
@@ -42,7 +43,7 @@ def j(*args: str) -> dict:
 def test_info():
     d = j("info", DB)
     assert d["status"] == "ok"
-    assert d["data"]["schema_version"] == 22
+    assert d["data"]["schema_version"] == 23
     assert d["data"]["analysis"]["status"] == "complete"
     assert d["summary"]["sources"] >= 1
 
@@ -54,7 +55,7 @@ def test_info_human_exit_zero():
 
 def test_version_gate_rejects_other_schema():
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "v19.db"
+        path = Path(tmp) / "v22.db"
         con = sqlite3.connect(path)
         con.execute("CREATE TABLE v_db_info(schema_version INT, tool TEXT, "
                     "tool_version TEXT, slang_version TEXT, producer_revision TEXT, "
@@ -62,13 +63,14 @@ def test_version_gate_rejects_other_schema():
                     "empty_procedure_count INT, duplicate_path_count INT, recursion_count INT, "
                     "truncated_call_count INT, checker_inst_count INT, unanalysed_inst_count INT, "
                     "config_digest TEXT)")
-        con.execute("INSERT INTO v_db_info(schema_version) VALUES (19)")
+        con.execute("INSERT INTO v_db_info(schema_version) VALUES (22)")
         con.commit()
         con.close()
         d = j("info", str(path))
         assert d["status"] == "error"
         assert d["errors"][0]["code"] == "DB_UNREADABLE"
-        assert "19" in d["errors"][0]["message"]
+        assert "schema v22" in d["errors"][0]["message"]
+        assert "reads v23" in d["errors"][0]["message"]
 
 
 # --- tree -------------------------------------------------------------------
@@ -308,6 +310,59 @@ def test_path_prunes_dead_branch():
     # through the live arm.
     assert j("path", DEADCODE, "deadcode.b", "deadcode.y")["data"]["found"] is False
     assert j("path", DEADCODE, "deadcode.a", "deadcode.y")["data"]["found"] is True
+
+
+def test_trace_constant_and_unevaluated_drivers():
+    hops = j("trace", CALL_CONTEXT, "call_context.literal")["data"]["hops"]
+    assert sorted(h["const_value"] for h in hops) == ["4'b10xz", "4'b110"]
+    for signal, expected in (
+        ("literal[2]", "4'b10xz"),
+        ("literal[7]", "4'b110"),
+        ("tied.value", "4'b11"),
+    ):
+        [hop] = j("trace", CALL_CONTEXT, f"call_context.{signal}")["data"]["hops"]
+        assert hop["kind"] == "constant"
+        assert hop["const_value"] == expected
+    code, out, _ = run("trace", CALL_CONTEXT, "call_context.tied.value")
+    assert code == 0 and "4'b11" in out
+    for signal in ("dynamic_value", "dynamic_pin.value"):
+        [hop] = j("trace", CALL_CONTEXT, f"call_context.{signal}")["data"]["hops"]
+        assert hop["kind"] == "unevaluated"
+        assert hop.get("const_value") is None
+
+
+def test_trace_bindings_in_conditions_keep_call_context():
+    hops = j("trace", CALL_CONTEXT, "call_context.outer.mask")["data"]["hops"]
+    by_value = {h["const_value"]: h for h in hops}
+    assert set(by_value) == {"1'b0", "1'b1"}
+    assert by_value["1'b1"]["line"] == 24
+    assert by_value["1'b1"]["unreachable"]
+    assert by_value["1'b0"]["line"] == 27
+    assert by_value["1'b0"]["gates"][0]["reads"] == ["enabled"]
+    assert not by_value["1'b0"]["unreachable"]
+    assert all(h["call_chain"] == ["outer()"] for h in hops)
+    [binding] = j("trace", CALL_CONTEXT, "call_context.a", "--load")["data"]["hops"]
+    assert binding["call_chain"] == ["outer()"]
+    assert binding["unreachable"]
+
+
+def test_cone_prunes_dead_call_binding_and_follows_nested_live_call():
+    dead = j("fanout", CALL_CONTEXT, "call_context.a")["data"]["edges"]
+    assert any(e["target"] == "call_context.outer.from_outer" and e["unreachable"]
+               for e in dead)
+    assert all(e["depth"] == 1 for e in dead)
+    assert not j("path", CALL_CONTEXT, "call_context.a", "call_context.inner.inner")["data"]["found"]
+    live = j("path", CALL_CONTEXT, "call_context.b", "call_context.inner.inner")["data"]
+    assert live["found"] and live["length"] == 3
+
+
+def test_comb_marks_nonblocking_target_but_not_its_constant_argument():
+    cone = j("fanin", CALL_CONTEXT, "call_context.choose.choose", "--comb")["data"]
+    [mode] = [e for e in cone["edges"] if e["source"] == "call_context.choose.mode"]
+    assert not mode["ends_at_state"]
+    cone = j("fanout", CALL_CONTEXT, "call_context.clock_data", "--comb")["data"]
+    assert any(e["target"] == "call_context.clocked_result" and e["ends_at_state"]
+               for e in cone["edges"])
 
 
 # --- fanout -----------------------------------------------------------------
@@ -730,10 +785,10 @@ _SEAL_DDL = (
 
 
 def _rebindable_db(path: Path, src_file_path: str, digest: str) -> None:
-    """A minimal database rebind can open: a v22 seal plus one file/src_file."""
+    """A minimal database rebind can open: a v23 seal plus one file/src_file."""
     con = sqlite3.connect(path)
     con.execute(_SEAL_DDL)
-    con.execute("INSERT INTO v_db_info(schema_version) VALUES (22)")
+    con.execute("INSERT INTO v_db_info(schema_version) VALUES (23)")
     con.execute("CREATE TABLE file(id INTEGER PRIMARY KEY, path TEXT, src_file_id INTEGER)")
     con.execute("CREATE TABLE src_file(id INTEGER PRIMARY KEY, path TEXT, digest TEXT)")
     con.execute("INSERT INTO src_file VALUES (1, ?, ?)", (src_file_path, digest))
